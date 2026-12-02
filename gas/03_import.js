@@ -88,7 +88,7 @@ function safeRecordOutcome_(outcomes, summary) {
 
 // FN-05：指定した営業所の「SA依頼｜」だけを、record_id を鍵に冪等取込する。
 // 1件ずつ書き、失敗した件は取込ログに failed で残して次へ進む（部分成功は partial）。再実行すると未取込の件だけが入る。
-function importSaRequests_(branchName) {
+function importSaRequests_(branchName, options) {
   var branch = String(branchName == null ? '' : branchName).trim();
   var summary = { branch: branch, sourceRows: 0, imported: 0, duplicates: 0, failed: 0, partial: false, logged: true };
   var outcomes = [];
@@ -96,7 +96,14 @@ function importSaRequests_(branchName) {
     var source = readSourceSaRecords_(branch);
     summary.sourceRows = source.length;
     var lock = LockService.getScriptLock();
-    if (!lock.tryLock(30000)) throw new Error('LOCK_TIMEOUT');
+    if (!lock.tryLock(30000)) {
+      // 定期取込だけは次の回へ持ち越す。ロック待ち中の表へログを書き込まない。
+      if (options && options.deferLockTimeout) {
+        summary.deferred = true;
+        return summary;
+      }
+      throw new Error('LOCK_TIMEOUT');
+    }
     try {
       var existing = readIdSet_('sa_requests', 'source_record_id');
       var duplicateLogged = readLoggedDuplicateIds_();
@@ -119,6 +126,11 @@ function importSaRequests_(branchName) {
           outcomes.push({ sourceRecordId: rec.record_id, result: 'failed', errorCode: errorCode_(e) });
         }
       });
+      if (options && options.verifyRemaining) {
+        SpreadsheetApp.flush();
+        var saved = readIdSet_('sa_requests', 'source_record_id');
+        summary.remaining = source.filter(function (rec) { return !saved[rec.record_id]; }).length;
+      }
     } finally {
       lock.releaseLock();
     }
