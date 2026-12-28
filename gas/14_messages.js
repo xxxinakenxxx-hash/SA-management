@@ -6,6 +6,12 @@ var SA_MESSAGE_TYPES_ = ['question', 'sales_reply', 'normal', 'correction'];
 var SA_MESSAGE_MAX_ = 2000;
 var SA_ROLE_NAMES_ = { sa: 'SA', sales: '営業' };
 
+// 旧形式の営業写真も会話写真として扱う。既存SA成果物は写真へ変更しない。
+function isChatPhotoMessage_(m) {
+  return String(m.message_type) === 'chat_photo' ||
+    (String(m.message_type) === 'attachment_link' && String(m.sender_role) === 'sales');
+}
+
 function messageObjFromValues_(values) {
   var o = {};
   saHeader_('sa_messages').forEach(function (n, i) { o[n] = values[i]; });
@@ -84,11 +90,17 @@ function updateThreadCursor_(userId, requestId, lastReadMessageId) {
 }
 
 // 依頼ごとの発言の一覧（保存順）。{ requestId: [{ id, sender }] }
-// 営業（viewerRole が 'sales'）には、成果物の登録を示す内部の発言（attachment_link）を数えない。成果物は返却後に「成果物」欄にだけ出す。
-function buildThreadIndex_(viewerRole) {
+// 営業には本人依頼の会話写真だけを数える。成果物の内部投稿は隠し、返却後に「成果物」欄へ出す。
+function buildThreadIndex_(viewerRole, viewerUserId) {
   var out = {};
+  var owners = {};
+  if (viewerRole === 'sales') readAllRequests_().forEach(function (r) { owners[String(r.obj.request_id)] = String(r.obj.sales_user_id).toLowerCase(); });
   readAllMessages_().forEach(function (m) {
-    if (viewerRole === 'sales' && String(m.obj.message_type) === 'attachment_link') return;
+    if (viewerRole === 'sales') {
+      if (isChatPhotoMessage_(m.obj)) {
+        if (!viewerUserId || owners[String(m.obj.request_id)] !== String(viewerUserId).toLowerCase()) return;
+      } else if (String(m.obj.message_type) === 'attachment_link') return;
+    }
     var id = String(m.obj.request_id);
     (out[id] = out[id] || []).push({ id: String(m.obj.message_id), sender: String(m.obj.sender_user_id).toLowerCase(), at: String(m.obj.created_at) });
   });

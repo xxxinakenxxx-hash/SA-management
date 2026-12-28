@@ -107,6 +107,9 @@ function validateRequestInput_(operation, params) {
       break;
     }
     case 'registerAttachment': {
+      var kind = p.attachmentKind === undefined ? 'deliverable' : p.attachmentKind;
+      if (['deliverable', 'chat_photo'].indexOf(kind) < 0) bad('attachmentKind', '添付の種類が正しくありません。');
+      else values.attachmentKind = kind;
       needRequestId(); needOpId();
       var fn = typeof p.fileName === 'string' ? sanitizeFileName_(p.fileName) : '';
       if (!fn) bad('fileName', 'ファイル名を指定してください。'); else values.fileName = fn;

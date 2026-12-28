@@ -93,7 +93,7 @@ function handleListRequests_(ctx, params) {
   var v = parseInput_('listRequests', params);
   var names = userNameMap_(readUserMasterRows_());
   var cursors = ctx.role === 'sa' ? readCursorsFor_(ctx.userId) : {};
-  var threads = buildThreadIndex_(ctx.role), lastRead = readLastReadMapFor_(ctx.userId);
+  var threads = buildThreadIndex_(ctx.role, ctx.userId), lastRead = readLastReadMapFor_(ctx.userId);
   var ownerOnly = ctx.role === 'sales', reqOwner = {};
   readAllRequests_().forEach(function (r) { reqOwner[String(r.obj.request_id)] = String(r.obj.sales_user_id).toLowerCase(); });
   var threadInfo = function (id) { var t = threads[id] || []; var count = ownerOnly && reqOwner[id] !== String(ctx.userId).toLowerCase() ? 0 : unreadCountFor_(t, lastRead[id] || '', ctx.userId); return { messageCount: t.length, lastMessageId: t.length ? t[t.length - 1].id : '', lastMessageAt: t.length ? t[t.length - 1].at : '', unreadCount: count }; };
@@ -138,8 +138,13 @@ function listRequests(params) { return runApi_(function (ctx) { return handleLis
 
 // ---- API-03 getRequestDetail ----
 function readMessagesFor_(requestId, names, viewer, lastReadId) {
-  // 営業には、成果物のリンク投稿は見せない。ただし自分が送った写真の投稿は見せる。
-  var rows = readAllMessages_().filter(function (m) { return String(m.obj.request_id) === requestId && !(viewer.role === 'sales' && String(m.obj.message_type) === 'attachment_link' && String(m.obj.sender_user_id).toLowerCase() !== String(viewer.userId).toLowerCase()); });
+  // 会話写真は依頼した営業本人へ即時公開。成果物の内部投稿は従来どおり非公開。
+  var rows = readAllMessages_().filter(function (m) {
+    if (String(m.obj.request_id) !== requestId) return false;
+    if (viewer.role !== 'sales') return true;
+    if (isChatPhotoMessage_(m.obj)) return viewer.isOwner === true;
+    return String(m.obj.message_type) !== 'attachment_link';
+  });
   var me = String(viewer.userId).toLowerCase(), readIdx = -1;
   if (lastReadId) rows.forEach(function (m, i) { if (String(m.obj.message_id) === lastReadId) readIdx = i; });
   return rows.map(function (m, i) {
@@ -155,19 +160,14 @@ function readMessagesFor_(requestId, names, viewer, lastReadId) {
   });
 }
 
-// 添付の一覧。SAは同じ営業所の依頼の全件。営業は、自分の依頼で返却対象にされたものだけ（他は存在も見せない）。
+// 成果物の一覧（会話写真は除外）。営業は、自分の依頼で返却対象にされたものだけ。
 function readAttachmentsFor_(requestId, names, viewer) {
-  var sh = getTable_('sa_attachments'), last = sh.getLastRow();
-  if (last < 2) return [];
-  var idx = saColumnIndex_('sa_attachments');
-  return sh.getRange(2, 1, last - 1, saHeader_('sa_attachments').length).getValues().filter(function (r) {
-    if (String(r[idx.request_id]) !== requestId) return false;
-    if (viewer && viewer.role === 'sales') return viewer.isOwner === true && r[idx.is_returned_to_sales] === true;
+  var photos = chatPhotoAttachmentIndex_();
+  return readAllAttachments_().filter(function (a) {
+    if (String(a.obj.request_id) !== requestId || isChatPhotoAttachment_(a.obj, photos)) return false;
+    if (viewer && viewer.role === 'sales') return viewer.isOwner === true && a.obj.is_returned_to_sales === true;
     return true;
-  }).map(function (r) {
-    return { attachmentId: String(r[idx.attachment_id]), fileName: String(r[idx.file_name]), mimeType: String(r[idx.mime_type]), fileSize: Number(r[idx.file_size] || 0),
-      uploadedByName: displayName_(names, r[idx.uploaded_by_user_id]), isReturnedToSales: r[idx.is_returned_to_sales] === true, createdAt: String(r[idx.created_at]), fileVersion: Number(r[idx.file_version] || 1) };
-  });
+  }).map(function (a) { return attachmentView_(a.obj, names); });
 }
 
 function handleGetRequestDetail_(ctx, params) {
@@ -177,7 +177,7 @@ function handleGetRequestDetail_(ctx, params) {
   var o = cur.obj;
   var names = userNameMap_(readUserMasterRows_());
   var cursor = ctx.role === 'sa' ? readCursorsFor_(ctx.userId)[v.requestId] : null;
-  var thread = buildThreadIndex_(ctx.role)[v.requestId] || [], lastReadId = readLastReadMapFor_(ctx.userId)[v.requestId] || '';
+  var thread = buildThreadIndex_(ctx.role, ctx.userId)[v.requestId] || [], lastReadId = readLastReadMapFor_(ctx.userId)[v.requestId] || '';
   var item = toListItem_(o, names, cursor, { messageCount: thread.length, lastMessageId: thread.length ? thread[thread.length - 1].id : '', lastMessageAt: thread.length ? thread[thread.length - 1].at : '', unreadCount: ctx.role === 'sales' && String(o.sales_user_id).toLowerCase() !== String(ctx.userId).toLowerCase() ? 0 : unreadCountFor_(thread, lastReadId, ctx.userId) });
   var isSa = ctx.role === 'sa';
   var isOwner = ctx.role === 'sales' && String(o.sales_user_id).toLowerCase() === String(ctx.userId).toLowerCase();
@@ -196,7 +196,7 @@ function handleGetRequestDetail_(ctx, params) {
       statusTargets: isSa ? allowedStatusTargets_(o).filter(function (t) { return t !== 'in_progress' || String(o.status) !== 'completed' || !!String(o.assigned_sa_user_id || ''); }) : [],
       canArchive: isSa && !isArchivedRequest_(o), canUnarchive: isSa && isArchivedRequest_(o),
       canEditNote: isSa, canEditDue: isSa, canAttach: isSa, canComplete: isSa && (String(o.status) === 'in_progress' || String(o.status) === 'waiting_sales'),
-      postTypes: isSa ? ['question', 'normal'] : (isOwner ? ['sales_reply'] : []), canCorrect: isSa || isOwner, canSendPhoto: isOwner
+      postTypes: isSa ? ['question', 'normal'] : (isOwner ? ['sales_reply'] : []), canCorrect: isSa || isOwner, canSendPhoto: isSa || isOwner
     }
   };
   if (isSa) data.saNote = String(o.sa_note || '');
@@ -434,7 +434,7 @@ function handleMarkThreadRead_(ctx, params) {
   var cur = findRequestById_(v.requestId);
   authorizeRequestAccess_(ctx, cur && cur.obj, 'read');
   return withScriptLock_(function () {
-    var thread = buildThreadIndex_(ctx.role)[v.requestId] || [], upTo = v.lastReadMessageId;
+    var thread = buildThreadIndex_(ctx.role, ctx.userId)[v.requestId] || [], upTo = v.lastReadMessageId;
     if (upTo && !thread.some(function (t) { return t.id === upTo; })) throw validationError_('lastReadMessageId', '既読にする投稿が見つかりません。', 'MESSAGE_INVALID');
     if (!upTo) upTo = thread.length ? thread[thread.length - 1].id : '';
     if (upTo) updateThreadCursor_(ctx.userId, v.requestId, upTo);
@@ -446,7 +446,7 @@ function markThreadRead(params) { return runApi_(function (ctx) { return handleM
 // ---- API-12 getActivityHistory（営業には公開対象の種類だけ）----
 var SA_EVENT_LABELS_ = { claimed: '担当を引き受け', reassigned: '担当を変更', status_changed: '状態を変更', note_updated: '備考を更新', due_corrected: '期限を訂正', order_changed: '並び順を保存', archived: 'アーカイブ', unarchived: 'アーカイブから戻す',
   message_question: '質問を投稿', message_normal: '投稿', message_sales_reply: '営業が返信', message_correction: '訂正を追記',
-  attachment_registered: '成果物を登録', sales_photo: '営業が写真を送信', attachment_orphan: '成果物の保存を取り消し', completed: '完了を登録' };
+  attachment_registered: '成果物を登録', sales_photo: '営業が写真を送信', sa_chat_photo: 'SAが写真を送信', attachment_orphan: '成果物の保存を取り消し', completed: '完了を登録' };
 var SA_SALES_VISIBLE_EVENTS_ = ['claimed', 'reassigned', 'status_changed', 'completed'];
 
 function handleGetActivityHistory_(ctx, params) {
