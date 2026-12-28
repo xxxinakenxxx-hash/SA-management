@@ -2,12 +2,13 @@
 // 状態を「完了」にできるのは、この関数だけ（API-06 は完了への変更を受け付けない）。
 // 通知（FN-11・FN-12）は業務保存の後に別処理で送る。送信に失敗しても、保存した完了は取り消さない。
 
-// 返却対象のフラグを、この依頼の全添付について揃える（選んだものだけ true）。戻り値は取り消し用の元の値。
+// 成果物の返却対象だけを揃える（会話写真は対象外）。戻り値は取り消し用の元の値。
 function setReturnFlags_(requestId, returnIds) {
   var sh = getTable_('sa_attachments'), idx = saColumnIndex_('sa_attachments'), undo = [];
+  var photos = chatPhotoAttachmentIndex_();
   var want = {}; returnIds.forEach(function (id) { want[id] = true; });
   readAllAttachments_().forEach(function (a) {
-    if (String(a.obj.request_id) !== requestId) return;
+    if (String(a.obj.request_id) !== requestId || isChatPhotoAttachment_(a.obj, photos)) return;
     var next = want[String(a.obj.attachment_id)] === true, before = a.obj.is_returned_to_sales === true;
     if (next !== before) { sh.getRange(a.rowNum, idx.is_returned_to_sales + 1, 1, 1).setValue(next); undo.push({ rowNum: a.rowNum, before: before }); }
   });
@@ -26,10 +27,11 @@ function handleCompleteRequest_(ctx, params) {
     authorizeRequestAccess_(ctx, cur && cur.obj, 'sa_write');
     var names = userNameMap_(readUserMasterRows_());
     var evId = eventIdFor_(ctx.userId, 'completeRequest', v.clientOperationId);
-    var returnedCount = function (id) { return readAllAttachments_().filter(function (a) { return String(a.obj.request_id) === id && a.obj.is_returned_to_sales === true; }).length; };
+    var photos = chatPhotoAttachmentIndex_();
+    var returnedCount = function (id) { return readAllAttachments_().filter(function (a) { return String(a.obj.request_id) === id && !isChatPhotoAttachment_(a.obj, photos) && a.obj.is_returned_to_sales === true; }).length; };
     if (activityEventExists_(evId)) return { duplicate: true, request: toListItem_(cur.obj, names, null), returnedCount: returnedCount(v.requestId), evId: evId, deliver: false };
     var mine = {};
-    readAllAttachments_().forEach(function (a) { if (String(a.obj.request_id) === v.requestId) mine[String(a.obj.attachment_id)] = true; });
+    readAllAttachments_().forEach(function (a) { if (String(a.obj.request_id) === v.requestId && !isChatPhotoAttachment_(a.obj, photos)) mine[String(a.obj.attachment_id)] = true; });
     v.returnAttachmentIds.forEach(function (id) { if (!mine[id]) throw validationError_('returnAttachmentIds', '返却する成果物が、この依頼のものではありません。', 'ATTACHMENT_INVALID'); });
     var status = String(cur.obj.status);
     if (status === 'completed') throw saError_('CONFLICT', { reason: 'already_completed' });

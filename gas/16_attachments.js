@@ -73,6 +73,17 @@ function findAttachmentById_(attachmentId) {
   for (var i = 0; i < all.length; i++) if (String(all[i].obj.attachment_id) === String(attachmentId)) return all[i];
   return null;
 }
+
+// 保存済みの同一依頼・同一添付の投稿だけを根拠に分類する（クライアントの申告では判定しない）。
+function chatPhotoAttachmentIndex_() {
+  var out = {};
+  readAllMessages_().forEach(function (m) { if (isChatPhotoMessage_(m.obj) && m.obj.attachment_id) out[String(m.obj.message_id)] = m.obj; });
+  return out;
+}
+function isChatPhotoAttachment_(o, index) {
+  var m = o && o.thread_message_id ? (index || chatPhotoAttachmentIndex_())[String(o.thread_message_id)] : null;
+  return !!(m && String(m.request_id) === String(o.request_id) && String(m.attachment_id) === String(o.attachment_id));
+}
 function appendAttachmentRow_(obj) {
   var sh = getTable_('sa_attachments'), row = rowFromObject_('sa_attachments', obj), rowNum = sh.getLastRow() + 1;
   sh.getRange(rowNum, 1, 1, row.length).setValues([row]);
@@ -104,6 +115,13 @@ function handleRegisterAttachment_(ctx, params) {
   var bySales = ctx.role === 'sales';
   if (!bySales) requireSa_(ctx);
   var v = parseInput_('registerAttachment', params);
+  var chatPhoto = v.attachmentKind === 'chat_photo';
+  var messageType = chatPhoto ? 'chat_photo' : SA_ATTACH_LINK_TYPE_;
+  var sameOperation = function (m) {
+    if (!m) return false;
+    if (String(m.obj.request_id) !== v.requestId || String(m.obj.message_type) !== messageType) throw saError_('CONFLICT');
+    return true;
+  };
   var cur = findRequestById_(v.requestId);
   // 営業は、自分の依頼にだけ、写真（JPEG・PNG）だけを送れる。
   var authorize = function (obj) {
@@ -113,17 +131,24 @@ function handleRegisterAttachment_(ctx, params) {
   };
   authorize(cur && cur.obj);
   if (bySales && SA_SALES_PHOTO_TYPES_.indexOf(v.mimeType) < 0) throw validationError_('file', '送れるのは写真（JPEG・PNG）だけです。', 'NOT_PHOTO');
+  if (chatPhoto && SA_SALES_PHOTO_TYPES_.indexOf(v.mimeType) < 0) throw validationError_('file', '送れるのは写真（JPEG・PNG）だけです。', 'NOT_PHOTO');
   var names = userNameMap_(readUserMasterRows_());
   var done = function (dupMsg) {
     var att = dupMsg && findAttachmentById_(String(dupMsg.obj.attachment_id));
     return { duplicate: true, attachment: att ? attachmentView_(att.obj, names) : null };
   };
   var dup = findMessageByOperation_(ctx.userId, v.clientOperationId);
-  if (dup && String(dup.obj.message_type) === SA_ATTACH_LINK_TYPE_) return done(dup);
+  if (sameOperation(dup)) return done(dup);
   var bytes;
   try { bytes = Utilities.base64Decode(v.contentBase64); } catch (e) { throw validationError_('file', 'ファイルの内容を読み取れませんでした。', 'BASE64_INVALID'); }
   if (!bytes || !bytes.length) throw validationError_('file', '空のファイルは登録できません。', 'EMPTY_FILE');
   if (bytes.length > SA_ATTACH_MAX_BYTES_) throw validationError_('file', 'ファイルが大きすぎます（上限は' + Math.floor(SA_ATTACH_MAX_BYTES_ / 1048576) + 'MBです）。', 'FILE_TOO_LARGE');
+  if (chatPhoto) {
+    var sig = Array.prototype.slice.call(bytes, 0, 8).map(function (b) { return (b + 256) % 256; });
+    var validPhoto = v.mimeType === 'image/jpeg' ? sig[0] === 255 && sig[1] === 216 && sig[2] === 255 :
+      sig.join(',') === '137,80,78,71,13,10,26,10';
+    if (!validPhoto) throw validationError_('file', '写真の形式を確認できませんでした。JPEG・PNGの写真を選んでください。', 'NOT_PHOTO');
+  }
   var stored = storeAttachmentInDrive_(String(cur.obj.branch_id), v.requestId, ctx.userId, v.fileName, v.mimeType, bytes);
   var evId = eventIdFor_(ctx.userId, 'registerAttachment', v.clientOperationId);
   var out;
@@ -132,16 +157,16 @@ function handleRegisterAttachment_(ctx, params) {
       var again = findRequestById_(v.requestId);
       authorize(again && again.obj);
       var dup2 = findMessageByOperation_(ctx.userId, v.clientOperationId);
-      if (dup2 && String(dup2.obj.message_type) === SA_ATTACH_LINK_TYPE_) return { dupMsg: dup2 };
+      if (sameOperation(dup2)) return { dupMsg: dup2 };
       var now = nowIso_(), attId = newId_('AT'), msgId = newId_('MSG');
       var att = { attachment_id: attId, request_id: v.requestId, drive_file_id: stored.driveFileId, file_name: v.fileName, mime_type: v.mimeType, file_size: stored.size,
         uploaded_by_user_id: ctx.userId, is_returned_to_sales: false, created_at: now, file_version: 1, thread_message_id: msgId };
-      var msg = { message_id: msgId, request_id: v.requestId, sender_user_id: ctx.userId, sender_role: bySales ? 'sales' : 'sa', message_type: SA_ATTACH_LINK_TYPE_, body: v.fileName,
+      var msg = { message_id: msgId, request_id: v.requestId, sender_user_id: ctx.userId, sender_role: bySales ? 'sales' : 'sa', message_type: chatPhoto ? 'chat_photo' : SA_ATTACH_LINK_TYPE_, body: v.fileName,
         created_at: now, client_operation_id: v.clientOperationId, corrects_message_id: '', attachment_id: attId };
       var attRow = appendAttachmentRow_(att), msgRow = null;
       try {
         msgRow = appendMessage_(msg);
-        appendActivityEvent_(ctx.userId, v.requestId, bySales ? 'sales_photo' : 'attachment_registered', '', v.fileName, evId);
+        appendActivityEvent_(ctx.userId, v.requestId, bySales ? 'sales_photo' : (chatPhoto ? 'sa_chat_photo' : 'attachment_registered'), '', v.fileName, evId);
       } catch (e) {
         try { if (msgRow !== null) removeMessageRow_(msgRow); } catch (e1) { /* 取り消せない場合は、保存失敗として返す */ }
         try { removeAttachmentRow_(attRow); } catch (e2) { /* 同上 */ }
@@ -152,7 +177,7 @@ function handleRegisterAttachment_(ctx, params) {
   } catch (e) {
     // 鍵を手放す前の確定に失敗しただけで、登録自体は保存されている場合は、保存したファイルを消さない（添付行がファイルを指したまま残るのを防ぐ）。
     var saved = null;
-    try { var m = findMessageByOperation_(ctx.userId, v.clientOperationId); saved = m && String(m.obj.message_type) === SA_ATTACH_LINK_TYPE_ ? findAttachmentById_(String(m.obj.attachment_id)) : null; } catch (e3) { saved = null; }
+    try { var m = findMessageByOperation_(ctx.userId, v.clientOperationId); saved = m && (String(m.obj.message_type) === SA_ATTACH_LINK_TYPE_ || String(m.obj.message_type) === 'chat_photo') ? findAttachmentById_(String(m.obj.attachment_id)) : null; } catch (e3) { saved = null; }
     if (saved && String(saved.obj.drive_file_id) === stored.driveFileId) throw e;
     discardDriveFile_(ctx.userId, v.requestId, stored.driveFileId);
     throw e;
@@ -169,6 +194,7 @@ function authorizeAttachmentAccess_(ctx, requestObj, attachmentObj) {
   if (!attachmentObj || String(attachmentObj.request_id) !== String(requestObj.request_id)) throw saError_('NOT_FOUND');
   if (ctx.role === 'sa') return true;
   var isOwner = ctx.role === 'sales' && String(requestObj.sales_user_id).toLowerCase() === String(ctx.userId).toLowerCase();
+  if (isOwner && isChatPhotoAttachment_(attachmentObj)) return true;
   if (isOwner && attachmentObj.is_returned_to_sales === true) return true;
   if (isOwner && String(attachmentObj.uploaded_by_user_id).toLowerCase() === String(ctx.userId).toLowerCase()) return true; // 自分が送った写真
   throw saError_('NOT_FOUND');

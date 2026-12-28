@@ -112,12 +112,12 @@
 | `request_id` | String | 所属依頼ID、必須 |
 | `sender_user_id` | String | 投稿者ID、必須 |
 | `sender_role` | String | 投稿時の役割（監査用） |
-| `message_type` | String | `question/sales_reply/normal/correction/attachment_link`の列挙。カード状態は変えない |
+| `message_type` | String | `question/sales_reply/normal/correction/attachment_link/chat_photo`の列挙。`chat_photo`は会話写真、SAの`attachment_link`は成果物。カード状態は変えない |
 | `body` | String | 投稿本文、必須 |
 | `created_at` | DateTime | サーバー採番日時 |
 | `client_operation_id` | String | 投稿者ごとに一意。再送は同じmessage_idを返す |
 | `corrects_message_id` | String/null | 訂正対象。元投稿は残し同じrequest_idの範囲で検証 |
-| `attachment_id` | String/null | 成果物リンク投稿の場合は同一依頼の添付IDを参照 |
+| `attachment_id` | String/null | 成果物リンク・会話写真の投稿は同一依頼の添付IDを参照 |
 
 公開されるメッセージにユーザーが任意の`sender_user_id`を指定できないようにする。
 
@@ -132,12 +132,14 @@
 | `mime_type` | String | ファイル形式 |
 | `file_size` | Integer | ファイルバイト数 |
 | `uploaded_by_user_id` | String | 登録したSA、または写真を送った営業（本人の依頼のみ。FR-30） |
-| `is_returned_to_sales` | Boolean | 営業への返却対象か |
+| `is_returned_to_sales` | Boolean | 成果物の営業への返却対象か。会話写真の公開判定には使わない |
 | `created_at` | DateTime | 登録日時 |
 | `file_version` | Integer | 初期1、差替えは旧行を残し新attachment_idに版を追加 |
 | `thread_message_id` | String/null | 対応する添付リンク投稿のmessage_id。request_id一致を必須とする |
 
 営業所ごとに管理設定されたGoogle Driveフォルダ（鹿児島は既存Drive配下）へ保存し、成功時に取得したファイルID・リンクを当該依頼スレッドと紐づける。添付がない依頼も完了可能。添付実体への権限はDriveとアプリ側で検証。返却対象フラグのみで無制限共有しない。
+
+会話写真は既存の表・依頼別フォルダを使い、列は追加しない。同一依頼・同一添付に結び付いた投稿が`chat_photo`、または旧形式の`attachment_link`かつ`sender_role=sales`の場合に会話写真と判定する。依頼した営業本人と所属営業所の許可SAだけが取得でき、保存後は返却を待たず閲覧可能。成果物一覧・完了返却の選択・件数からは除外する。既存SAの`attachment_link`を写真へ変更せず、既存行の移行・共有設定変更もしない。この追加はローカル実装段階で、本番未反映。
 
 ### 4.4 `sa_activity_log`
 
